@@ -1,0 +1,115 @@
+plugins {
+    id 'com.android.application'
+    // Gênesis: o motor de modelos 3D e hologramas é escrito em Kotlin (com núcleo em C++)
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.genesis.assistente'
+    compileSdk 35
+
+    defaultConfig {
+        // Gênesis é um app novo, separado do AUREN (os dois podem ficar instalados juntos).
+        // v30: o pacote do código também é com.genesis.assistente (igual ao do app)
+        applicationId "com.genesis.assistente"
+        // o motor Gênesis usa APIs do Android 10
+        minSdk 29
+        targetSdk 34
+        versionCode 32
+        versionName "32.0"
+        // só celulares modernos (64 bits): deixa o APK bem menor
+        ndk { abiFilters 'arm64-v8a' }
+        // núcleo C++ do motor Gênesis (volume, peças, refinar, textura, malha)
+        externalNativeBuild {
+            cmake { cppFlags '-std=c++17' }
+        }
+        // modelos grandes do motor (SDXS) são baixados pelo app das Releases DESTE repositório
+        def repo = System.getenv('GITHUB_REPOSITORY') ?: 'usuario/repositorio'
+        buildConfigField 'String', 'RELEASES_URL', "\"https://github.com/${repo}/releases/download/\""
+    }
+
+    buildFeatures { buildConfig true }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+
+    // Assinatura fixa do Gênesis: toda versão nova instala por cima da anterior sem perder nada.
+    // Se os segredos GENESIS_KEYSTORE_B64 e GENESIS_KEYSTORE_PASS existirem no GitHub, a build usa a chave deles
+    // (mais seguro num repositório público); senão, usa o arquivo genesis-assistente.keystore deste projeto.
+    signingConfigs {
+        genesis {
+            def ks = System.getenv('GENESIS_KS_FILE')
+            def pw = System.getenv('GENESIS_KS_PASS')
+            storeFile file(ks ?: 'genesis-assistente.keystore')
+            storePassword pw ?: 'g29-7732b37a04b4f971'
+            keyAlias 'genesis'
+            keyPassword pw ?: 'g29-7732b37a04b4f971'
+        }
+    }
+
+    buildTypes {
+        // versão "release": mais rápida que a de teste (debug)
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.genesis
+        }
+        debug {
+            signingConfig signingConfigs.genesis
+        }
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+
+    // modelo e voz embutidos: não podem ser compactados (o app lê direto do APK)
+    androidResources {
+        noCompress 'bin', 'onnx', 'wasm', 'txt'
+    }
+
+    // bibliotecas nativas repetidas entre os pacotes: usa a primeira
+    packaging {
+        jniLibs {
+            pickFirsts += ['**/libc++_shared.so', '**/libonnxruntime.so']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies {
+    // versão travada de propósito: atualizações do Google não quebram a build
+    // leitura de texto em fotos, offline
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    // v24: leitura de chinês e híndi (devanágari) na foto, idioma do texto e tradução offline
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
+    implementation 'com.google.mlkit:language-id:17.0.6'
+    implementation 'com.google.mlkit:translate:17.0.3'
+    // v24: leitor de QR do Google (parear com o Gênesis PC em um toque)
+    implementation 'com.google.android.gms:play-services-code-scanner:16.1.0'
+    // v18: realidade aumentada (opcional: só funciona nos celulares compatíveis com o ARCore)
+    implementation 'com.google.ar:core:1.50.0'
+    // v28: visão nativa do modo de combate (pontos do corpo e objetos com a placa gráfica). Usada por reflexão:
+    // se esta linha sair, o app compila e a página volta para a câmera normal.
+    implementation 'com.google.mediapipe:tasks-vision:0.10.14'
+    // voz Piper nativa (sherpa-onnx) e ONNX Runtime da escuta openWakeWord: os .aar são baixados pela build em app/libs
+    implementation fileTree(dir: 'libs', include: ['*.aar'])
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+    // Gênesis: FileProvider (compartilhar modelos e vídeos)
+    implementation 'androidx.core:core:1.13.1'
+    // testes do motor na JVM (cliente da Cloudflare, conferência da imagem, JSON do Groq)
+    testImplementation 'junit:junit:4.13.2'
+    // v25: Shizuku (opcional: liga Wi-Fi, Bluetooth, dados e modo avião direto, sem tocar na tela)
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+}
