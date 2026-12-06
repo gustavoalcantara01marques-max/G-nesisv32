@@ -1,0 +1,46 @@
+MÓDULO ADICIONAL — AUREN 3D FUSION ENGINE
+
+Desenvolver um módulo especializado em combinar, reconstruir e transformar modelos 3D provenientes de diferentes bibliotecas.
+
+O sistema deverá possuir três capacidades principais:
+
+1. FUSION ENGINE
+
+- Combinar geometrias de diferentes modelos.
+- Executar união, diferença e interseção.
+- Alinhar componentes automaticamente.
+- Ajustar posições, rotações e escalas.
+- Criar montagens com múltiplas peças.
+
+2. ADAPTATION ENGINE
+
+- Detectar incompatibilidades geométricas.
+- Ajustar dimensões e tolerâncias.
+- Criar encaixes e conectores.
+- Desenvolver adaptadores intermediários.
+- Corrigir interferências.
+- Reconstruir regiões de contato entre componentes.
+
+3. GENERATION ENGINE
+
+- Criar componentes inexistentes.
+- Projetar conectores personalizados.
+- Gerar suportes e reforços.
+- Criar peças intermediárias.
+- Completar projetos utilizando o motor procedural.
+
+REQUISITOS:
+
+- Preservar a geometria original quando possível.
+- Manter rastreabilidade da origem e licença dos componentes.
+- Permitir edição individual das peças.
+- Permitir exportação individual ou do conjunto.
+- Validar malhas e sólidos após cada operação.
+- Verificar tolerâncias e interferências.
+- Manter histórico de todas as modificações.
+
+O resultado deve ser um produto novo, funcional e fabricável, e não apenas vários modelos sobrepostos visualmente.
+
+Integrar completamente esse módulo ao AUREN MULTI-SOURCE GENERATION e ao AUREN 3D PRINT OPTIMIZER.
+
+Implementar testes de união, encaixe, montagem, colisão e exportação.

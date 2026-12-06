@@ -1,0 +1,402 @@
+PROJETO AUREN 3D KNOWLEDGE NETWORK
+
+Sistema autônomo de pesquisa, aquisição, análise e criação de modelos 3D
+
+Quero desenvolver um novo módulo para o AUREN chamado AUREN 3D KNOWLEDGE NETWORK.
+
+O objetivo é transformar o AUREN em um sistema capaz de pesquisar modelos 3D gratuitamente disponíveis na internet, encontrar componentes, importar geometrias, analisar licenças, modificar modelos e combinar diferentes referências para construir produtos completamente novos.
+
+A ideia é funcionar de maneira semelhante à Wikipédia: em vez de depender exclusivamente de uma biblioteca interna, o AUREN terá acesso a um conjunto de bibliotecas externas de modelos 3D.
+
+IMPORTANTE: Analise a arquitetura atual do AUREN antes de modificar qualquer código. Preserve o motor procedural + Groq, o Three.js, o visualizador 3D e todas as funcionalidades existentes.
+
+Não reconstrua o projeto do zero.
+
+1. AUREN 3D WEB SEARCH
+
+Desenvolver um mecanismo de pesquisa inteligente de modelos 3D na internet.
+
+Integrar fontes como:
+
+- Printables.
+- Thingiverse.
+- Sketchfab.
+- NASA 3D Resources.
+- Smithsonian 3D.
+- NIH 3D.
+- MyMiniFactory, respeitando suas condições de acesso.
+
+Priorizar APIs oficiais, endpoints documentados e integrações autorizadas.
+
+Quando uma plataforma não oferecer API pública adequada, utilizar mecanismos de pesquisa permitidos ou links externos, sem tentar contornar autenticação, bloqueios ou restrições de acesso.
+
+Funcionalidades:
+
+- Pesquisar por nome.
+- Pesquisar por descrição.
+- Pesquisar por categoria.
+- Pesquisar por finalidade.
+- Pesquisar por características geométricas.
+- Pesquisar por dimensões quando disponíveis.
+- Pesquisar por formatos de arquivo.
+- Filtrar modelos gratuitos.
+- Filtrar por licença.
+- Ordenar por relevância.
+- Identificar modelos semelhantes.
+- Pesquisar simultaneamente em várias fontes.
+
+O sistema deve reunir resultados de diferentes plataformas em uma única interface.
+
+2. AUREN MODEL DISCOVERY
+
+Criar um mecanismo de descoberta inteligente.
+
+O AUREN deve interpretar o pedido do usuário e determinar quais modelos ou componentes são necessários.
+
+Exemplo:
+
+Usuário: "Quero construir uma caixa mecânica com dobradiças, travas e encaixes."
+
+O sistema deve identificar:
+
+- Caixa.
+- Dobradiças.
+- Travas.
+- Encaixes.
+- Parafusos.
+- Possíveis componentes complementares.
+
+Depois, pesquisar esses elementos nas bibliotecas disponíveis.
+
+Permitir que o Groq transforme a solicitação em consultas estruturadas de pesquisa.
+
+Criar um mecanismo para evitar resultados duplicados e identificar modelos semelhantes.
+
+3. AUREN LICENSE CHECKER
+
+Criar um verificador automático de licenças.
+
+Antes de importar ou utilizar qualquer modelo, verificar:
+
+- Tipo de licença.
+- Permissão para download.
+- Permissão para modificação.
+- Permissão para uso comercial.
+- Necessidade de atribuição.
+- Restrições de redistribuição.
+- Identificação do autor original.
+- Origem do arquivo.
+
+Classificar os modelos em:
+
+1. Uso comercial permitido.
+2. Uso permitido com atribuição.
+3. Uso somente não comercial.
+4. Uso permitido com restrições específicas.
+5. Licença desconhecida ou não verificada.
+
+Nunca considerar um modelo livre para uso comercial simplesmente porque o download é gratuito.
+
+Modelos com licença desconhecida devem ser identificados claramente e não podem ser apresentados como liberados para comercialização.
+
+Manter os metadados da origem e da licença associados ao projeto.
+
+4. AUREN MODEL IMPORTER
+
+Desenvolver um importador universal de modelos 3D.
+
+Priorizar compatibilidade com:
+
+- STL.
+- OBJ.
+- 3MF.
+- GLB.
+- GLTF.
+- PLY.
+- STEP, quando suportado por um kernel CAD.
+
+Funcionalidades:
+
+- Importação automática.
+- Identificação do formato.
+- Conversão de unidades.
+- Verificação de dimensões.
+- Identificação de geometria inválida.
+- Verificação de integridade.
+- Identificação de múltiplos componentes.
+- Preparação para edição.
+- Pré-visualização no Three.js.
+
+Implementar tratamento de arquivos muito grandes para evitar travamentos no Android.
+
+5. AUREN MODEL ANALYZER
+
+Desenvolver um analisador inteligente dos modelos encontrados.
+
+Analisar:
+
+- Quantidade de polígonos.
+- Quantidade de componentes.
+- Dimensões.
+- Escala.
+- Normais.
+- Faces duplicadas.
+- Buracos.
+- Geometria não manifold.
+- Interseções.
+- Malhas abertas.
+- Regiões potencialmente frágeis.
+- Compatibilidade com impressão FDM.
+
+Gerar um relatório técnico com os problemas encontrados.
+
+6. AUREN MODEL ADAPTER
+
+Criar um sistema capaz de adaptar modelos existentes.
+
+Funcionalidades:
+
+- Redimensionamento preciso.
+- Alteração de altura, largura e profundidade.
+- Modificação de furos.
+- Alteração de encaixes.
+- Adição de cavidades.
+- Remoção de componentes.
+- Adição de componentes.
+- Alteração de espessura.
+- Modificação de suportes.
+- Corte de geometrias.
+- União de geometrias.
+- Separação de peças.
+- Criação de versões personalizadas.
+
+Quando o modelo for uma malha sem histórico paramétrico, utilizar técnicas de edição de malha e reconstrução geométrica.
+
+Não prometer edição paramétrica perfeita em arquivos STL que não preservam informações CAD.
+
+7. AUREN MULTI-SOURCE GENERATION
+
+Este é um dos recursos mais importantes.
+
+Criar um sistema de geração híbrida capaz de combinar modelos encontrados em diferentes bibliotecas com o motor procedural próprio.
+
+Exemplo:
+
+O usuário solicita:
+
+"Crie um suporte articulado para dois monitores, com regulagem de altura e passagem de cabos."
+
+O AUREN deve:
+
+1. Interpretar a solicitação.
+2. Identificar os componentes necessários.
+3. Pesquisar referências em diferentes bibliotecas.
+4. Selecionar modelos relevantes.
+5. Analisar dimensões e geometrias.
+6. Verificar licenças.
+7. Importar os componentes autorizados.
+8. Adaptar os modelos.
+9. Criar peças inexistentes usando o motor procedural.
+10. Combinar os componentes.
+11. Verificar interferências.
+12. Validar encaixes.
+13. Gerar o conjunto final.
+
+O sistema deve conseguir utilizar referências externas sem ficar limitado a elas.
+
+Quando não encontrar um componente adequado, deverá tentar criá-lo proceduralmente.
+
+8. AUREN MODEL INTELLIGENCE
+
+Criar um mecanismo para aprender com os modelos pesquisados.
+
+Não se trata de treinar automaticamente uma IA com qualquer arquivo encontrado.
+
+O objetivo é extrair informações estruturais e técnicas dos modelos autorizados.
+
+Exemplos:
+
+- Identificar padrões de encaixe.
+- Reconhecer tipos de dobradiças.
+- Identificar estruturas mecânicas.
+- Reconhecer geometrias recorrentes.
+- Identificar dimensões e proporções.
+- Reconhecer componentes semelhantes.
+- Criar referências reutilizáveis.
+
+Armazenar metadados e referências dos modelos utilizados em um banco de dados local.
+
+Implementar busca semântica para encontrar modelos semelhantes a projetos anteriores.
+
+9. AUREN SMART CACHE
+
+Criar um cache inteligente para evitar pesquisas desnecessárias.
+
+Armazenar:
+
+- Modelos já utilizados.
+- Metadados.
+- Licenças.
+- Origem.
+- Dimensões.
+- Categorias.
+- Histórico de modificações.
+- Componentes favoritos.
+- Projetos derivados.
+
+Permitir limpeza automática de arquivos temporários.
+
+Não armazenar cópias completas de todos os modelos pesquisados indiscriminadamente.
+
+10. AUREN 3D PRINT OPTIMIZER
+
+Integrar os modelos externos ao sistema de preparação para impressão.
+
+Considerar especialmente a Creality K1 Max.
+
+Implementar:
+
+- Verificação dos limites da impressora.
+- Orientação automática.
+- Análise de balanços.
+- Identificação de necessidade de suportes.
+- Verificação de espessura.
+- Análise de encaixes.
+- Verificação de tolerâncias.
+- Estimativa de material.
+- Estimativa de volume.
+- Verificação de integridade.
+- Exportação STL e 3MF.
+
+Não modificar automaticamente características críticas sem registrar as alterações.
+
+11. INTERFACE DO AUREN 3D KNOWLEDGE NETWORK
+
+Criar uma área integrada à interface atual do AUREN.
+
+A interface deve apresentar:
+
+- Campo de pesquisa.
+- Resultados de diferentes bibliotecas.
+- Imagens de pré-visualização.
+- Nome do modelo.
+- Autor.
+- Plataforma de origem.
+- Licença.
+- Formato disponível.
+- Dimensões, quando informadas.
+- Botão de importação.
+- Botão de análise.
+- Botão de adaptação.
+- Histórico de modelos utilizados.
+
+Criar uma visualização 3D dos resultados quando houver arquivos disponíveis para visualização.
+
+Manter a identidade visual futurista e sofisticada do AUREN.
+
+12. ARQUITETURA TÉCNICA
+
+Separar o sistema em módulos independentes:
+
+- Web Search Engine.
+- Source Connectors.
+- Model Discovery.
+- License Checker.
+- Model Importer.
+- Model Analyzer.
+- Model Adapter.
+- Multi-Source Generator.
+- Model Intelligence.
+- Smart Cache.
+- Print Optimizer.
+
+Cada biblioteca externa deve possuir seu próprio conector.
+
+Criar uma interface padronizada para permitir adicionar novas bibliotecas futuramente sem reconstruir todo o sistema.
+
+Prioridades:
+
+1. Baixo custo operacional.
+2. Independência de serviços pagos.
+3. APIs gratuitas sempre que disponíveis.
+4. Processamento local sempre que viável.
+5. Compatibilidade Android/WebView.
+6. Possibilidade de processamento em computador e nuvem.
+7. Segurança na importação de arquivos externos.
+8. Respeito às licenças e termos de cada plataforma.
+
+Não armazenar chaves privadas de APIs no APK. Utilizar um backend seguro quando a autenticação exigir credenciais.
+
+13. SEGURANÇA E CONFIABILIDADE
+
+Tratar todos os modelos externos como arquivos não confiáveis.
+
+Implementar:
+
+- Limites de tamanho.
+- Verificação de formato.
+- Proteção contra arquivos malformados.
+- Limites de processamento.
+- Validação de geometria.
+- Controle de downloads.
+- Proteção contra conteúdo executável.
+- Registro da origem dos arquivos.
+
+Nunca executar scripts ou código embutido em arquivos importados.
+
+14. PLANO DE IMPLEMENTAÇÃO
+
+Antes de modificar o código:
+
+1. Auditar a arquitetura atual do AUREN.
+2. Identificar os recursos 3D existentes.
+3. Verificar as bibliotecas instaladas.
+4. Avaliar compatibilidade das APIs externas.
+5. Identificar restrições de autenticação.
+6. Comparar custos e limites de cada serviço.
+7. Apresentar a arquitetura de integração.
+8. Apresentar as etapas de implementação.
+
+Implementar progressivamente:
+
+FASE 1:
+Pesquisa externa e apresentação de resultados.
+
+FASE 2:
+Importação e visualização de modelos.
+
+FASE 3:
+Verificação de licenças e análise geométrica.
+
+FASE 4:
+Adaptação de modelos.
+
+FASE 5:
+Geração híbrida Multi-Source.
+
+FASE 6:
+Cache inteligente e busca semântica.
+
+FASE 7:
+Integração completa com o Print Optimizer.
+
+Ao concluir cada fase:
+
+- Executar testes.
+- Verificar compatibilidade.
+- Corrigir erros.
+- Documentar arquivos alterados.
+- Informar o que realmente foi implementado.
+- Identificar limitações restantes.
+
+Não declarar funcionalidades concluídas sem testes reais.
+
+OBJETIVO FINAL
+
+Transformar o AUREN em uma plataforma inteligente de engenharia e criação 3D com acesso a bibliotecas externas de modelos.
+
+O AUREN deverá ser capaz de pesquisar, encontrar, analisar, importar, adaptar, combinar e criar modelos 3D novos utilizando referências de diversas fontes.
+
+O motor procedural próprio continuará sendo responsável pela criação de geometrias que não forem encontradas ou que precisarem de personalização.
+
+O resultado desejado é um assistente de engenharia 3D autônomo, expansível, econômico e independente de uma única biblioteca ou fornecedor.
