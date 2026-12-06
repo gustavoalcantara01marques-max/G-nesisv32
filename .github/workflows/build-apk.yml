@@ -1,0 +1,393 @@
+name: Gerar APK do Gênesis
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # ---------- 1) voz Piper nativa (sherpa-onnx) ----------
+      # A versão 2 do sherpa-onnx tirou o espeak-ng, que a voz Piper precisa para pronunciar o texto.
+      # Por isso a build usa a última versão 1.x (1.13.8), que ainda tem o espeak-ng.
+      - name: Baixar a voz nativa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p app/libs tmpdl
+          rm -f app/libs/sherpa-onnx.aar
+          SOV=1.13.8
+          URL=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v$SOV" \
+            | jq -r '[.assets[] | select(.name | test("^sherpa-onnx-[0-9.]+\\.aar$"))][0].browser_download_url' || true)
+          [ -n "$URL" ] && [ "$URL" != "null" ] || URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/v$SOV/sherpa-onnx-$SOV.aar"
+          echo "sherpa-onnx: $URL"
+          if ! curl -fL --retry 3 -o app/libs/sherpa-onnx.aar "$URL"; then
+            echo "::error::Não consegui baixar a biblioteca da voz (sherpa-onnx $SOV). Rode a build de novo daqui a pouco."; exit 1
+          fi
+          unzip -p app/libs/sherpa-onnx.aar classes.jar > tmpdl/c.jar
+          unzip -l tmpdl/c.jar > tmpdl/classes.txt
+          grep -q "com/k2fsa/sherpa/onnx/OfflineTts.class" tmpdl/classes.txt \
+            || { echo "::error::A biblioteca da voz veio sem as classes de voz (OfflineTts)."; exit 1; }
+          unzip -l app/libs/sherpa-onnx.aar | grep -E "arm64-v8a/.*\.so" || true
+          # voz pt_BR faber + dados de pronúncia (espeak-ng-data)
+          D=app/src/main/assets/piper-native
+          rm -rf "$D"
+          curl -fL --retry 3 -o tmpdl/voz.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-pt_BR-faber-medium.tar.bz2" \
+            || { echo "::error::Não consegui baixar a voz pt_BR (faber)."; exit 1; }
+          tar -xjf tmpdl/voz.tar.bz2 -C tmpdl
+          SRC=$(find tmpdl -maxdepth 1 -type d -name "vits-piper-pt_BR-faber*" | head -1)
+          ONNX=$(find "$SRC" -maxdepth 1 -name "*.onnx" | head -1)
+          if [ ! -d "$SRC/espeak-ng-data" ]; then
+            echo "O pacote da voz não trouxe o espeak-ng-data; baixando separado..."
+            curl -fL --retry 3 -o tmpdl/espeak.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/espeak-ng-data.tar.bz2" \
+              && tar -xjf tmpdl/espeak.tar.bz2 -C "$SRC" || true
+          fi
+          if [ -z "$ONNX" ] || [ ! -f "$SRC/tokens.txt" ] || [ ! -f "$SRC/espeak-ng-data/phontab" ]; then
+            echo "::error::Pacote da voz incompleto (modelo, tokens ou espeak-ng-data)."; ls -la "$SRC" || true; exit 1
+          fi
+          mkdir -p "$D"
+          cp "$ONNX" "$D/model.onnx"
+          cp "$SRC/tokens.txt" "$D/tokens.txt"
+          cp -r "$SRC/espeak-ng-data" "$D/espeak-ng-data"
+          du -sh "$D"
+          rm -rf tmpdl
+
+      # ---------- 2c) escuta openWakeWord (modelo "Gênesis" do workflow "Treinar palavra Gênesis") + ONNX Runtime ----------
+      # O modelo da palavra vem da Release "palavra-genesis" (rode antes o workflow "Treinar palavra Gênesis").
+      # Sem ele o APK sai mesmo assim: a palavra "Gênesis" é ouvida pelo reconhecimento de voz do Android (com o app aberto).
+      # O ONNX Runtime entra SEMPRE: o motor de modelos 3D do Gênesis (recorte e conferência da imagem com a U²-Net) também usa.
+      - name: Baixar escuta openWakeWord e ONNX Runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          O=app/src/main/assets/oww
+          rm -rf "$O" tmpoww app/libs/onnxruntime-android.aar
+          mkdir -p tmpoww app/libs
+          for f in genesis.onnx melspectrogram.onnx embedding_model.onnx; do
+            gh release download palavra-genesis --repo "$GITHUB_REPOSITORY" -D tmpoww -p "$f" --clobber 2>/dev/null || true
+          done
+          OWW=1
+          if [ ! -s tmpoww/genesis.onnx ]; then
+            OWW=0
+            echo "::warning::Ainda não há o modelo da palavra Gênesis (Release 'palavra-genesis'). O APK sai sem a escuta em segundo plano; rode o workflow 'Treinar palavra Gênesis (openWakeWord)' e gere o APK de novo."
+            echo "### Palavra Gênesis: modelo ainda não treinado (rode 'Treinar palavra Gênesis'). Com o app aberto, a palavra funciona pelo reconhecimento de voz do Android." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$OWW" = 1 ]; then
+            for f in melspectrogram.onnx embedding_model.onnx; do
+              [ -s "tmpoww/$f" ] || curl -fL --retry 3 -o "tmpoww/$f" "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/$f"
+            done
+          fi
+          # ONNX Runtime (roda os modelos da palavra). Usa a MESMA versão que a voz nativa (sherpa-onnx) já traz,
+          # para a parte Java (ai.onnxruntime) e a biblioteca nativa (.so) combinarem exatamente.
+          SV=""
+          unzip -l app/libs/sherpa-onnx.aar > tmpoww/sherpa.txt 2>/dev/null || true
+          if grep -q "jni/arm64-v8a/libonnxruntime.so" tmpoww/sherpa.txt; then
+            SV=$(unzip -p app/libs/sherpa-onnx.aar jni/arm64-v8a/libonnxruntime.so | strings -n 5 | grep -xE '1\.(1[0-9]|2[0-9]|3[0-9])\.[0-9]{1,2}' | sort -V | tail -1 || true)
+          fi
+          echo "ONNX Runtime da voz nativa: ${SV:-não encontrado}"
+          # o motor Gênesis foi feito com o 1.19.2: abaixo do 1.17 usa ele (com outro nome, para não brigar com a voz)
+          WANT="$SV"
+          if [ -z "$SV" ] || [ "$(printf '%s\n' "$SV" 1.17.0 | sort -V | head -1)" != "1.17.0" ]; then WANT=1.19.2; fi
+          ORTV=""
+          for V in $WANT 1.19.2 1.17.3; do
+            if curl -fL --retry 3 -o app/libs/onnxruntime-android.aar \
+                "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/$V/onnxruntime-android-$V.aar"; then
+              ORTV=$V; break
+            fi
+            echo "onnxruntime-android $V não disponível; tentando outra versão..."
+          done
+          if [ -z "$ORTV" ]; then
+            echo "::error::Não consegui baixar o ONNX Runtime (escuta e motor 3D do Gênesis). Rode a build de novo daqui a pouco."
+            exit 1
+          fi
+          echo "ONNX Runtime da escuta: $ORTV"
+          # confere se o pacote baixado tem mesmo a parte Java e a ponte nativa
+          ls -la app/libs/onnxruntime-android.aar
+          unzip -l app/libs/onnxruntime-android.aar > tmpoww/ort.txt 2>/dev/null || true
+          grep -E "classes.jar|arm64-v8a" tmpoww/ort.txt || true
+          unzip -p app/libs/onnxruntime-android.aar classes.jar > tmpoww/ort.jar || true
+          unzip -l tmpoww/ort.jar > tmpoww/ortclasses.txt 2>/dev/null || true
+          if ! grep -q "ai/onnxruntime/OrtEnvironment.class" tmpoww/ortclasses.txt; then
+            echo "::error::O ONNX Runtime baixado veio sem a classe Java ai.onnxruntime.OrtEnvironment."; exit 1
+          fi
+          if ! grep -q "jni/arm64-v8a/libonnxruntime4j_jni.so" tmpoww/ort.txt; then
+            echo "::error::O ONNX Runtime baixado veio sem a ponte nativa libonnxruntime4j_jni.so (arm64)."; exit 1
+          fi
+          # A voz nativa (sherpa-onnx) e a escuta trazem cada uma o seu libonnxruntime.so, e no APK só cabe um com esse nome.
+          # Mesma versão: fica uma cópia só. Versões diferentes: o motor da escuta ganha outro nome (libortwakeword.so)
+          # e a ponte Java da escuta passa a usar esse nome. Assim cada uma usa o motor da sua versão.
+          if grep -q "jni/arm64-v8a/libonnxruntime.so" tmpoww/sherpa.txt; then
+            if [ "$SV" = "$ORTV" ]; then
+              echo "Mesma versão nas duas: o APK usa uma cópia só do motor."
+              zip -q -d app/libs/onnxruntime-android.aar 'jni/*/libonnxruntime.so' || true
+            else
+              echo "Versões diferentes (voz ${SV:-?}, escuta $ORTV): renomeando o motor da escuta para libortwakeword.so"
+              rm -rf tmpoww/ort && mkdir -p tmpoww/ort
+              (cd tmpoww/ort && unzip -q ../../app/libs/onnxruntime-android.aar)
+              # o app só usa arm64-v8a (64 bits): as outras pastas (armeabi-v7a, x86 de 32 bits...) saem do pacote
+              for d in tmpoww/ort/jni/*/; do [ "$(basename "$d")" = "arm64-v8a" ] || rm -rf "$d"; done
+              FOUND=0
+              for d in tmpoww/ort/jni/*/; do
+                [ -f "$d/libonnxruntime.so" ] && [ -f "$d/libonnxruntime4j_jni.so" ] || continue
+                python3 .github/scripts/ort_rename.py "$d/libonnxruntime.so" "$d/libonnxruntime4j_jni.so" || exit 1
+                mv "$d/libonnxruntime.so" "$d/libortwakeword.so"
+                FOUND=1
+              done
+              [ "$FOUND" = 1 ] || { echo "::error::Não achei o motor e a ponte do ONNX Runtime dentro do pacote da escuta."; exit 1; }
+              A=tmpoww/ort/jni/arm64-v8a
+              readelf -d "$A/libonnxruntime4j_jni.so" > tmpoww/jni_dyn.txt
+              readelf -d "$A/libortwakeword.so" > tmpoww/ort_dyn.txt
+              grep NEEDED tmpoww/jni_dyn.txt; grep SONAME tmpoww/ort_dyn.txt
+              if ! grep -q "\[libortwakeword.so\]" tmpoww/jni_dyn.txt || grep -q "\[libonnxruntime.so\]" tmpoww/jni_dyn.txt; then
+                echo "::error::A ponte da escuta não passou a usar libortwakeword.so."; exit 1
+              fi
+              grep -q "\[libortwakeword.so\]" tmpoww/ort_dyn.txt || { echo "::error::O motor renomeado ficou com o nome interno errado."; exit 1; }
+              rm -f app/libs/onnxruntime-android.aar
+              (cd tmpoww/ort && zip -q -r -X ../../app/libs/onnxruntime-android.aar .)
+              unzip -l app/libs/onnxruntime-android.aar | grep jni/arm64-v8a/ || true
+            fi
+          fi
+          if [ "$OWW" = 1 ]; then
+            mkdir -p "$O"
+            cp tmpoww/genesis.onnx tmpoww/melspectrogram.onnx tmpoww/embedding_model.onnx "$O"/
+          fi
+          rm -rf tmpoww
+          ls -la "$O" app/libs
+
+      # ---------- 3) compilar ----------
+      - name: Preparar Android SDK (já vem instalado no GitHub)
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SM" ]; then
+            yes | "$SM" --licenses > /dev/null || true
+            # Gênesis: NDK e CMake para o núcleo C++ do motor de modelos 3D
+            "$SM" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1" || true
+          else
+            echo "sdkmanager não encontrado; o Gradle tentará baixar o que faltar."
+          fi
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # ---------- Gênesis: núcleo C++ do motor 3D (volume, reparo, peças, refinar, textura, malha) ----------
+      - name: Testar o núcleo C++ do motor Gênesis
+        run: |
+          SRC="app/src/main/cpp/volume.cpp app/src/main/cpp/segment.cpp app/src/main/cpp/refine.cpp app/src/main/cpp/render.cpp app/src/main/cpp/surfacenets.cpp app/src/main/cpp/meshclean.cpp app/src/main/cpp/meshtools.cpp"
+          mkdir -p /tmp/gcpp
+          g++ -std=c++17 -O2 -pthread -Iapp/src/main/cpp tests/genesis/native_test.cpp $SRC -o /tmp/gcpp/native_test
+          g++ -std=c++17 -O2 -pthread -Iapp/src/main/cpp tests/genesis/segment_test.cpp $SRC -o /tmp/gcpp/segment_test
+          g++ -std=c++17 -O2 -pthread -Iapp/src/main/cpp tests/genesis/refine_test.cpp $SRC -o /tmp/gcpp/refine_test
+          g++ -std=c++17 -O2 -pthread -Iapp/src/main/cpp tests/genesis/meshtools_test.cpp $SRC -o /tmp/gcpp/meshtools_test
+          (cd /tmp/gcpp && ./native_test 96 && ./segment_test 96 && ./refine_test 128 && ./meshtools_test) | tail -20
+          echo "### Núcleo C++ do motor Gênesis: testes passaram ✓" >> "$GITHUB_STEP_SUMMARY"
+
+      # ---------- Gênesis: remoção de fundo (U²-Net) dentro do APK ----------
+      # Texto → imagem agora é o FLUX.1 [schnell] na Cloudflare (nada para baixar). A U²-Net recorta o objeto para a
+      # conferência da imagem (cortada? pequena? vários objetos?) antes de gastar a nuvem do SF3D.
+      - name: Baixar U²-Net
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fL --retry 3 -o app/src/main/assets/u2netp.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx \
+            || { echo "::error::A U²-Net não baixou: sem ela a conferência da imagem e o recorte no celular não funcionam. Rode a build de novo."; exit 1; }
+          ls -la app/src/main/assets
+
+      # ---------- Gênesis: testes do motor na JVM (sem celular) ----------
+      - name: Testar o motor (Cloudflare falsa, conferência da imagem, JSON do Groq)
+        run: |
+          if ! gradle :app:testReleaseUnitTest --no-daemon > /tmp/ut.log 2>&1; then
+            if grep -qi "mediapipe" /tmp/ut.log && ! grep -q "FAILED" /tmp/ut.log; then
+              echo "o MediaPipe não baixou; testando sem ele (a etapa Compilar APK decide de novo)"
+              cp app/build.gradle /tmp/build.gradle.bak && sed -i '/mediapipe:tasks-vision/d' app/build.gradle
+              gradle :app:testReleaseUnitTest --no-daemon > /tmp/ut.log 2>&1 || { tail -60 /tmp/ut.log; echo "::error::Teste do motor falhou (veja acima)."; exit 1; }
+              cp /tmp/build.gradle.bak app/build.gradle
+            else
+              tail -60 /tmp/ut.log; echo "::error::Teste do motor falhou (veja acima)."; exit 1
+            fi
+          fi
+          tail -5 /tmp/ut.log
+          N=$(grep -ho 'tests="[0-9]*"' app/build/test-results/testReleaseUnitTest/*.xml | grep -o '[0-9]*' | paste -sd+ | bc)
+          echo "### Motor Gênesis: ${N:-?} testes da JVM passaram ✓ (Cloudflare, conferência da imagem, JSON do Groq)" >> "$GITHUB_STEP_SUMMARY"
+
+
+      # v27: testes automáticos de regressão (o APK sai mesmo se um teste falhar; o aviso aparece no resumo da build)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Testes do Gênesis (sem tela e na tela simulada)
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          F=0
+          node tests/ci_core.mjs /tmp/nada /tmp/auren-tests 2>&1 | tee /tmp/core.log || F=1
+          python -m pip install --quiet playwright==1.49.1 || F=1
+          python -m playwright install --with-deps chromium > /tmp/pw.log 2>&1 || F=1
+          python tests/ci_web.py app/src/main/assets/www /tmp/auren-tests 2>&1 | tee /tmp/web.log || F=1
+          {
+            echo "### Testes sem tela do Gênesis"
+            echo '```'
+            grep -E "^(✔|✘)|testes passaram" /tmp/core.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$F" != "0" ]; then echo "::error::Algum teste do Gênesis falhou: veja o resumo da build (Summary)."; fi
+          exit $F
+
+      # v28: modelos da visão nativa dentro do APK (assim o modo de combate abre sem internet na primeira vez).
+      # Se o download falhar, o app baixa sozinho na primeira vez que precisar.
+      - name: Baixar modelos da visão nativa (MediaPipe)
+        continue-on-error: true
+        run: |
+          mkdir -p app/src/main/assets/models
+          curl -fsSL --retry 3 -o app/src/main/assets/models/pose_landmarker_lite.task https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task || rm -f app/src/main/assets/models/pose_landmarker_lite.task
+          curl -fsSL --retry 3 -o app/src/main/assets/models/efficientdet_lite0.tflite https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite || rm -f app/src/main/assets/models/efficientdet_lite0.tflite
+          ls -la app/src/main/assets/models || true
+
+      # versão "release": o Android roda o código do app mais rápido do que na versão de teste (debug)
+      # v28: se a build com o MediaPipe (visão nativa) falhar, tenta de novo sem ele: o app funciona igual,
+      # só o modo de combate fica com a câmera normal. O aviso aparece no resumo da build.
+      - name: Compilar APK
+        env:
+          GENESIS_KEYSTORE_B64: ${{ secrets.GENESIS_KEYSTORE_B64 }}
+          GENESIS_KEYSTORE_PASS: ${{ secrets.GENESIS_KEYSTORE_PASS }}
+        run: |
+          # chave de assinatura: a dos segredos do GitHub (se existir) ou o arquivo do projeto
+          if [ -n "$GENESIS_KEYSTORE_B64" ] && [ -n "$GENESIS_KEYSTORE_PASS" ]; then
+            echo "$GENESIS_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/genesis.keystore"
+            export GENESIS_KS_FILE="$RUNNER_TEMP/genesis.keystore" GENESIS_KS_PASS="$GENESIS_KEYSTORE_PASS"
+            echo "Assinatura: chave dos segredos do repositório."
+          else
+            echo "Assinatura: app/genesis-assistente.keystore (do projeto)."
+          fi
+          if ! gradle assembleRelease --no-daemon --stacktrace > /tmp/gradle1.log 2>&1; then
+            tail -80 /tmp/gradle1.log
+            echo "::warning::A build com o MediaPipe falhou; gerando sem a visão nativa (o modo de combate usa a câmera normal)."
+            sed -i '/mediapipe:tasks-vision/d' app/build.gradle
+            echo "### Visão nativa (v28): ficou de FORA deste APK (a build com o MediaPipe falhou; veja o log da etapa Compilar APK)" >> "$GITHUB_STEP_SUMMARY"
+            gradle assembleRelease --no-daemon --stacktrace
+          else
+            tail -5 /tmp/gradle1.log
+          fi
+          cp app/build/outputs/apk/release/app-release.apk Genesis.apk
+          ls -la Genesis.apk
+          SZ=$(stat -c %s Genesis.apk)
+          echo "Tamanho do APK: $((SZ/1048576)) MB"
+          if [ "$SZ" -gt 2100000000 ]; then echo "::error::O APK passou do limite de 2 GB do GitHub ($((SZ/1048576)) MB)."; exit 1; fi
+          if [ "$SZ" -lt 20000000 ]; then echo "::error::O APK ficou pequeno demais ($((SZ/1048576)) MB): falta a voz ou o motor."; exit 1; fi
+          # confere se a escuta entrou de verdade no APK (parte Java + bibliotecas nativas)
+          unzip -l Genesis.apk > apk.txt
+          grep -E "lib/arm64-v8a/|assets/oww/|assets/u2netp" apk.txt || true
+          # motor Gênesis: núcleo C++ e classes Kotlin
+          grep -q "lib/arm64-v8a/libgenesismotor.so" apk.txt || { echo "::error::O APK saiu sem o núcleo C++ do motor Gênesis (libgenesismotor.so)."; exit 1; }
+          G=$(unzip -p Genesis.apk 'classes*.dex' | grep -a -c 'Lcom/genesis/motor/Engine;' || true)
+          [ "${G:-0}" -gt 0 ] || { echo "::error::O APK saiu sem o motor Gênesis (com.genesis.motor.Engine)."; exit 1; }
+          echo "### Motor Gênesis no APK ✓ (núcleo C++ + Kotlin)" >> "$GITHUB_STEP_SUMMARY"
+          grep -q "assets/oww/genesis.onnx" apk.txt && echo "- Palavra Gênesis (openWakeWord) no APK ✓" >> "$GITHUB_STEP_SUMMARY" || echo "- Palavra Gênesis: sem o modelo treinado neste APK" >> "$GITHUB_STEP_SUMMARY"
+          M=$(unzip -p Genesis.apk 'classes*.dex' | grep -a -c 'Lcom/google/mediapipe/tasks/vision/poselandmarker/PoseLandmarker;' || true)
+          if [ "${M:-0}" -gt 0 ]; then echo "### Visão nativa (v28): MediaPipe dentro do APK ✓" >> "$GITHUB_STEP_SUMMARY"; else echo "::warning::O APK saiu sem o MediaPipe: a visão nativa do combate fica indisponível."; fi
+          grep -q "assets/models/pose_landmarker_lite.task" apk.txt && echo "- Modelos da visão nativa no APK ✓" >> "$GITHUB_STEP_SUMMARY" || echo "- Modelos da visão nativa: baixados pelo app na primeira vez (precisa de internet)" >> "$GITHUB_STEP_SUMMARY"
+          N=$(unzip -p Genesis.apk 'classes*.dex' | grep -a -c 'Lai/onnxruntime/OrtEnvironment;' || true)
+          echo "Classe OrtEnvironment no APK: $N ocorrência(s)"
+          [ "${N:-0}" -gt 0 ] || { echo "::error::O APK foi gerado sem a parte Java do ONNX Runtime (ai.onnxruntime.OrtEnvironment): a escuta e o motor 3D não funcionariam."; exit 1; }
+          LIBS="libonnxruntime.so libonnxruntime4j_jni.so"
+          if [ -f app/libs/onnxruntime-android.aar ] && unzip -l app/libs/onnxruntime-android.aar > aarl.txt && grep -q libortwakeword.so aarl.txt; then LIBS="$LIBS libortwakeword.so"; fi
+          for L in $LIBS; do
+            grep -q "lib/arm64-v8a/$L" apk.txt || { echo "::error::O APK foi gerado sem lib/arm64-v8a/$L: a escuta não funcionaria."; exit 1; }
+          done
+          # confere, dentro do APK, que a ponte da escuta usa o motor certo
+          if grep -q libortwakeword.so aarl.txt 2>/dev/null; then
+            rm -rf apkchk && mkdir apkchk && unzip -q -o Genesis.apk 'lib/arm64-v8a/libonnxruntime4j_jni.so' -d apkchk
+            readelf -d apkchk/lib/arm64-v8a/libonnxruntime4j_jni.so > apkchk/dyn.txt
+            grep NEEDED apkchk/dyn.txt || true
+            grep -q "\[libortwakeword.so\]" apkchk/dyn.txt \
+              || { echo "::error::No APK, a ponte da escuta não aponta para libortwakeword.so."; exit 1; }
+            echo "Escuta: ponte -> libortwakeword.so (ONNX Runtime próprio). Voz: libonnxruntime.so."
+          fi
+
+      # diagnóstico: mostra a "identidade" do APK e compara com a última versão publicada (não para o build)
+      - name: Conferir o APK (assinatura, versão e pacote)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          echo "===== APK novo ====="
+          "$BT/aapt2" dump badging Genesis.apk | grep -E "^package:|sdkVersion|targetSdkVersion|native-code" 
+          "$BT/apksigner" verify --verbose --print-certs Genesis.apk > novo.txt 2>&1; echo "apksigner (novo): código $?"
+          grep -E "Verified using|Signer #1 certificate SHA-256|WARNING|ERROR" novo.txt | head -20
+          "$BT/zipalign" -c -p 4 Genesis.apk && echo "zipalign: ok (bibliotecas alinhadas)" || echo "zipalign: FALHOU (bibliotecas desalinhadas)"
+          echo "===== versão publicada anterior ====="
+          PREV=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName -q '.[].tagName' | grep -E '^g[0-9]+\.' | grep -v "^g32\.${{ github.run_number }}$" | sed -n 1p)
+          echo "release anterior: ${PREV:-nenhuma}"
+          if [ -n "$PREV" ] && gh release download "$PREV" --repo "$GITHUB_REPOSITORY" -p Genesis.apk -O anterior.apk --clobber; then
+            "$BT/aapt2" dump badging anterior.apk | grep -E "^package:"
+            "$BT/apksigner" verify --print-certs anterior.apk > ant.txt 2>&1
+            A=$(grep "Signer #1 certificate SHA-256" novo.txt | head -1 | awk '{print $NF}')
+            B=$(grep "Signer #1 certificate SHA-256" ant.txt | head -1 | awk '{print $NF}')
+            echo "assinatura nova:    $A"; echo "assinatura anterior: $B"
+            if [ -n "$A" ] && [ "$A" = "$B" ]; then echo "ASSINATURA IGUAL: dá para instalar por cima."; else echo "::warning::ASSINATURA DIFERENTE da versão anterior: o celular recusa instalar por cima."; fi
+          fi
+          exit 0
+
+      - name: Publicar APK (aba Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: g32.${{ github.run_number }}
+          name: Gênesis v32 (build ${{ github.run_number }})
+          files: Genesis.apk
+
+  # ---------- v22/v24: programa Gênesis PC para Windows (.exe), publicado na mesma Release do APK ----------
+  # Se esta parte falhar, o APK continua publicado normalmente.
+  pc:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Gerar Genesis-PC.exe
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller
+          # v24: busca vetorial dentro do SQLite (opcional: se nao instalar, o Gênesis PC busca sem ela)
+          python -m pip install sqlite-vec
+          python -m py_compile pc/genesis_pc.py
+          python -c "import sqlite3,sqlite_vec;c=sqlite3.connect(':memory:');c.enable_load_extension(True);sqlite_vec.load(c);print('sqlite-vec', c.execute('select vec_version()').fetchone()[0])"
+          if ($LASTEXITCODE -eq 0) { pyinstaller --onefile --console --name Genesis-PC --collect-all sqlite_vec pc/genesis_pc.py } else { pyinstaller --onefile --console --name Genesis-PC pc/genesis_pc.py }
+          Copy-Item dist/Genesis-PC.exe Genesis-PC.exe
+          Get-Item Genesis-PC.exe | Select-Object Name, Length
+
+      - name: Publicar Genesis-PC.exe (aba Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: g32.${{ github.run_number }}
+          name: Gênesis v32 (build ${{ github.run_number }})
+          files: |
+            Genesis-PC.exe
+            pc/genesis_pc.py

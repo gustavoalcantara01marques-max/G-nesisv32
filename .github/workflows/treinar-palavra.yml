@@ -1,0 +1,318 @@
+name: Treinar palavra Gênesis (openWakeWord)
+
+# Rode UMA vez (aba Actions > este workflow > Run workflow). Leva de 1 a 3 horas.
+# No fim, o modelo "genesis.onnx" fica na Release "palavra-genesis" e as próximas
+# builds do APK passam a usar a escuta openWakeWord automaticamente.
+
+on:
+  workflow_dispatch:
+    inputs:
+      exemplos:
+        description: 'Exemplos de voz gerados (mais = melhor e mais lento)'
+        default: '3000'
+      passos:
+        description: 'Passos de treino'
+        default: '15000'
+
+permissions:
+  contents: write
+
+jobs:
+  treinar:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Liberar espaço em disco
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/local/graalvm /usr/local/share/powershell /usr/share/swift || true
+          sudo docker image prune --all --force > /dev/null 2>&1 || true
+          df -h /
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Instalar ferramentas de treino
+        run: |
+          set -euxo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg libsndfile1 binutils > /dev/null
+          python -m pip install -q --upgrade "pip<24.1" wheel "setuptools==69.5.1"  # setuptools novo (81+) não tem mais pkg_resources
+          # versões travadas: as mesmas usadas pelo notebook oficial do openWakeWord
+          printf 'numpy==1.23.5\nscipy==1.10.1\n' > restr.txt
+          pip install -q -c restr.txt torch==2.1.2 torchaudio==2.1.2 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q -c restr.txt numpy==1.23.5 scipy==1.10.1 onnxruntime==1.17.1 onnx==1.15.0 \
+            tflite-runtime==2.14.0 piper-phonemize==1.1.0 piper-tts==1.2.0 mutagen==1.47.0 torchinfo==1.8.0 \
+            torchmetrics==1.2.0 speechbrain==0.5.14 audiomentations==0.33.0 torch-audiomentations==0.11.0 \
+            acoustics==0.2.6 pronouncing==0.2.0 datasets==2.14.6 deep-phonemizer==0.0.19 soundfile==0.12.1 \
+            huggingface_hub==0.20.3 fsspec==2023.10.0 pyarrow==14.0.2 scikit-learn==1.3.2 pyyaml tqdm requests
+          pip install -q -c restr.txt webrtcvad==2.0.10 || pip install -q -c restr.txt webrtcvad-wheels
+          git clone --depth 1 --branch v0.6.0 https://github.com/dscripka/openWakeWord.git oww \
+            || git clone --depth 1 https://github.com/dscripka/openWakeWord.git oww
+          pip install -q -c restr.txt -e ./oww
+          # o modelo de fonemas que o openWakeWord baixa (servidor da Amazon) saiu do ar:
+          # se falhar, as frases "parecidas com Gênesis" vêm de uma lista própria
+          cat >> oww/openwakeword/data.py <<'PYEOF'
+
+
+          # --- Gênesis: alternativa quando o modelo de fonemas não pode ser baixado ---
+          _genesis_orig_gat = generate_adversarial_texts
+
+
+          def generate_adversarial_texts(*args, **kwargs):
+              try:
+                  return _genesis_orig_gat(*args, **kwargs)
+              except Exception as e:
+                  import random
+                  logging.warning("Modelo de fonemas indisponivel (%s); usando lista propria de frases parecidas.", e)
+                  try:
+                      bad = os.path.join(pathlib.Path(__file__).parent.resolve(), "resources", "en_us_cmudict_forward.pt")
+                      if os.path.exists(bad) and os.path.getsize(bad) < 1000000:
+                          os.remove(bad)
+                  except Exception:
+                      pass
+                  n = kwargs.get("N", args[1] if len(args) > 1 else 1000)
+                  words = ["jesus", "nemesis", "genesio", "genero", "generos", "genetica", "general", "gente", "geral", "gesso",
+                           "gemeos", "janice", "ines", "tese", "sintese", "ciencia", "agencia", "doenca", "paciencia", "essencia",
+                           "genio", "gentil", "jenifer", "denise", "eunice", "vinicius", "generico", "gelo", "geladeira", "jejum",
+                           "agora", "senhor", "celular", "musica", "ontem", "amanha", "obrigado", "bom dia", "boa noite", "ola",
+                           "thesis", "genetics", "generous", "kinesis", "genes", "gentle", "synthesis", "emphasis", "jealous", "oasis"]
+                  out = []
+                  for _ in range(int(n)):
+                      out.append(" ".join(random.choice(words) for _ in range(random.choice([1, 1, 2, 2, 3]))))
+                  return out
+          PYEOF
+          python -c "import ast;ast.parse(open('oww/openwakeword/data.py').read());print('data.py ok')"
+          git clone https://github.com/rhasspy/piper-sample-generator.git psg
+          (cd psg && git checkout v2.0.0) || echo "aviso: usando a versão principal do piper-sample-generator"
+          mkdir -p psg/models
+          curl -fL --retry 5 -o psg/models/en_US-libritts_r-medium.pt \
+            https://github.com/rhasspy/piper-sample-generator/releases/download/v2.0.0/en_US-libritts_r-medium.pt
+          M=oww/openwakeword/resources/models
+          mkdir -p $M
+          for f in melspectrogram.onnx melspectrogram.tflite embedding_model.onnx embedding_model.tflite; do
+            curl -fL --retry 5 -o $M/$f https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/$f
+          done
+          # garante o pkg_resources (usado pelo "pronouncing"), mesmo se algum pacote acima trocou o setuptools
+          pip install -q "setuptools==69.5.1"
+          python -c "import pkg_resources, pronouncing; print('pkg_resources ok')"
+          pip list 2>/dev/null | grep -iE "^(torch|numpy|onnx|piper|speechbrain|audiomentations|datasets|openwakeword)" || true
+
+      - name: Baixar dados de treino (ruídos, salas e vozes de exemplo)
+        run: |
+          set -euo pipefail
+          mkdir -p dados/rir dados/fundo dados/tmp
+          AUTH=()
+          if [ -n "${HF_TOKEN:-}" ]; then AUTH=(-H "Authorization: Bearer $HF_TOKEN"); fi
+          HF=https://huggingface.co/datasets/davidscripka/openwakeword_features/resolve/main
+          # exemplos de fala "que não é Gênesis" (2000 horas, ~17 GB) e conjunto de validação
+          curl -fL --retry 10 -C - "${AUTH[@]}" -o dados/acav.npy "$HF/openwakeword_features_ACAV100M_2000_hrs_16bit.npy"
+          curl -fL --retry 10 -C - "${AUTH[@]}" -o dados/validacao.npy "$HF/validation_set_features.npy"
+          ls -la dados
+          # ruídos de fundo: um pacote do AudioSet (se não der, o próximo passo gera ruídos sintéticos)
+          TAR=$(curl -fsSL "${AUTH[@]}" "https://huggingface.co/api/datasets/agkphysics/AudioSet/tree/main?recursive=true" \
+            | python -c "import sys,json; l=[x['path'] for x in json.load(sys.stdin) if x.get('type')=='file' and 'bal_train' in x['path'] and x['path'].endswith('.tar')]; print(sorted(l)[0] if l else '')" || true)
+          echo "Pacote de ruídos: ${TAR:-nenhum}"
+          if [ -n "$TAR" ] && curl -fL --retry 5 "${AUTH[@]}" -o dados/tmp/fundo.tar "https://huggingface.co/datasets/agkphysics/AudioSet/resolve/main/$TAR"; then
+            tar -xf dados/tmp/fundo.tar -C dados/tmp || true
+            find dados/tmp -type f \( -name "*.flac" -o -name "*.wav" -o -name "*.mp3" \) | head -2500 > dados/tmp/lista.txt || true
+            echo "Arquivos de ruído: $(wc -l < dados/tmp/lista.txt)"
+            i=0
+            while read -r f; do
+              i=$((i+1))
+              ffmpeg -loglevel error -y -i "$f" -ac 1 -ar 16000 "dados/fundo/f$i.wav" < /dev/null || true
+            done < dados/tmp/lista.txt
+          fi
+          rm -rf dados/tmp
+          echo "Ruídos convertidos: $(ls dados/fundo | wc -l)"
+          df -h /
+
+      - name: Preparar ruídos, salas e configuração
+        run: |
+          set -euo pipefail
+          cat > preparar.py <<'EOF'
+          import os, sys, random, numpy as np, scipy.io.wavfile as wf, yaml
+          random.seed(7); np.random.seed(7)
+          N, STEPS = int(sys.argv[1]), int(sys.argv[2])
+          # 1) respostas de sala (eco)
+          ok = 0
+          try:
+              import datasets
+              from scipy.signal import resample_poly
+              ds = datasets.load_dataset("davidscripka/MIT_environmental_impulse_responses", split="train", streaming=True)
+              for i, row in enumerate(ds):
+                  a = np.asarray(row["audio"]["array"], dtype=np.float32); sr = row["audio"]["sampling_rate"]
+                  if sr != 16000: a = resample_poly(a, 16000, sr)
+                  wf.write(f"dados/rir/rir_{i}.wav", 16000, (np.clip(a, -1, 1) * 32767).astype(np.int16)); ok += 1
+          except Exception as e:
+              print("aviso (salas):", e)
+          if ok < 10:
+              for i in range(120):
+                  rt = random.uniform(0.15, 0.9); n = int(16000 * rt); t = np.arange(n) / 16000
+                  h = np.random.randn(n) * np.exp(-6.9 * t / rt); h[0] = 3; h /= np.max(np.abs(h))
+                  wf.write(f"dados/rir/sint_{i}.wav", 16000, (h * 32767).astype(np.int16))
+          print("salas:", len(os.listdir("dados/rir")))
+          # 2) ruídos de fundo: completa com ruídos sintéticos se faltar
+          have = len(os.listdir("dados/fundo"))
+          if have < 200:
+              for i in range(300):
+                  n = 16000 * 10; w = np.random.randn(n)
+                  kind = i % 4
+                  if kind == 1: w = np.cumsum(w); w -= np.convolve(w, np.ones(400) / 400, "same")       # ruído grave
+                  if kind == 2: w = np.convolve(w, np.ones(8) / 8, "same")                               # ruído rosa
+                  if kind == 3: w = w * 0.3 + np.sin(2 * np.pi * random.uniform(50, 400) * np.arange(n) / 16000)  # zumbido
+                  w = w / (np.max(np.abs(w)) + 1e-9) * random.uniform(0.05, 0.6)
+                  wf.write(f"dados/fundo/sint_{i}.wav", 16000, (w * 32767).astype(np.int16))
+          print("ruídos de fundo:", len(os.listdir("dados/fundo")))
+          # 3) configuração do treino
+          import glob
+          ex = (glob.glob("oww/examples/custom_model.yml") + glob.glob("oww/**/custom_model.yml", recursive=True))
+          c = (yaml.safe_load(open(ex[0])) or {}) if ex else {}
+          print("modelo de configuração:", ex[0] if ex else "nenhum (usando só os valores abaixo)")
+          c.update({
+              "model_name": "genesis",
+              # grafias que fazem a voz inglesa soar como "Gênesis" em português (jê-ne-zis)
+              "target_phrase": ["genesis", "zheh neh zees", "jeh neh zees", "zhen eh sis"],
+              "custom_negative_phrases": ["jesus", "nemesis", "thesis", "genetics", "generous", "janice", "kinesis",
+                                          "genes", "general", "jealous", "gentle", "synthesis", "emphasis"],
+              "n_samples": N, "n_samples_val": max(300, N // 10),
+              "tts_batch_size": 25, "augmentation_batch_size": 16,
+              "piper_sample_generator_path": "./psg",
+              "output_dir": "./saida",
+              "rir_paths": ["./dados/rir"],
+              "background_paths": ["./dados/fundo"],
+              "background_paths_duplication_rate": [1],
+              "false_positive_validation_data_path": "./dados/validacao.npy",
+              "augmentation_rounds": 1,
+              "feature_data_files": {"ACAV100M_sample": "./dados/acav.npy"},
+              "batch_n_per_class": {"ACAV100M_sample": 1024, "adversarial_negative": 50, "positive": 50},
+              "model_type": "dnn", "layer_size": 32, "steps": STEPS,
+              "max_negative_weight": 1500, "target_false_positives_per_hour": 0.2,
+              "target_accuracy": 0.5, "target_recall": 0.25,
+          })
+          yaml.safe_dump(c, open("genesis.yml", "w"), allow_unicode=True)
+          print(open("genesis.yml").read())
+          EOF
+          python preparar.py "${{ github.event.inputs.exemplos || '3000' }}" "${{ github.event.inputs.passos || '15000' }}"
+
+      - name: Gerar exemplos da voz dizendo Gênesis (inglês)
+        run: python oww/openwakeword/train.py --training_config genesis.yml --generate_clips
+
+      - name: Gerar exemplos em português (vozes Piper pt-BR)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          cat > vozes_pt.py <<'EOF'
+          import os, io, wave, random, shutil, urllib.request, numpy as np, scipy.io.wavfile as wf
+          from scipy.signal import resample_poly
+          from piper import PiperVoice
+          random.seed(11)
+          base = "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR"
+          vozes = [("faber", "medium"), ("cadu", "medium"), ("jeff", "medium"), ("edresson", "low")]
+          POS = ["Gênesis", "Gênesis.", "Gênesis!", "Gênesis?", "Genesis", "Gênises"]
+          NEG = ["gêneros", "Jesus", "Nêmesis", "tese", "gente", "geral", "genética", "general", "Janice", "Inês",
+                 "gêmeos", "gesso", "doença", "agência", "ciência", "síntese", "Genésio", "gênio"]
+          out = "saida/genesis"
+          for d in ["positive_train", "positive_test", "negative_train", "negative_test"]:
+              os.makedirs(os.path.join(out, d), exist_ok=True)
+          os.makedirs("vozes", exist_ok=True)
+          def falar(v, txt):
+              ls = random.choice([0.8, 0.9, 1.0, 1.1, 1.25]); ns = random.choice([0.5, 0.667, 0.8]); nw = random.choice([0.6, 0.8, 1.0])
+              b = io.BytesIO()
+              with wave.open(b, "wb") as w:
+                  v.synthesize(txt, w, length_scale=ls, noise_scale=ns, noise_w=nw)
+              b.seek(0)
+              with wave.open(b, "rb") as r:
+                  sr = r.getframerate(); a = np.frombuffer(r.readframes(r.getnframes()), dtype=np.int16).astype(np.float32)
+              a = resample_poly(a, 16000, sr)
+              pad = np.zeros(int(16000 * random.uniform(0.05, 0.2)))
+              return np.clip(np.concatenate([pad, a, pad]), -32768, 32767).astype(np.int16)
+          tot = {"pos": 0, "neg": 0}
+          for nome, q in vozes:
+              arq = f"vozes/{nome}.onnx"
+              try:
+                  for ext in ["", ".json"]:
+                      urllib.request.urlretrieve(f"{base}/{nome}/{q}/pt_BR-{nome}-{q}.onnx{ext}", arq + ext)
+                  v = PiperVoice.load(arq, config_path=arq + ".json")
+              except Exception as e:
+                  print("voz", nome, "indisponível:", e); continue
+              for i in range(160):
+                  try:
+                      a = falar(v, random.choice(POS)); d = "positive_test" if i % 5 == 0 else "positive_train"
+                      for k in range(1 if d == "positive_test" else 2):  # o português conta em dobro no treino
+                          wf.write(f"{out}/{d}/pt_{nome}_{i}_{k}.wav", 16000, a)
+                      tot["pos"] += 1
+                  except Exception as e:
+                      print("falha:", e); break
+              for i in range(90):
+                  try:
+                      a = falar(v, random.choice(NEG)); d = "negative_test" if i % 5 == 0 else "negative_train"
+                      wf.write(f"{out}/{d}/pt_{nome}_{i}.wav", 16000, a); tot["neg"] += 1
+                  except Exception as e:
+                      print("falha:", e); break
+              print("voz", nome, "ok")
+          print("exemplos em português:", tot)
+          EOF
+          python vozes_pt.py
+
+      - name: Misturar ruídos e eco nos exemplos
+        run: python oww/openwakeword/train.py --training_config genesis.yml --augment_clips
+
+      - name: Treinar o modelo Gênesis
+        run: |
+          set -uo pipefail
+          # no fim o script tenta converter para outro formato (tflite) e pode falhar: não precisamos dele
+          python oww/openwakeword/train.py --training_config genesis.yml --train_model || echo "aviso: o passo final terminou com erro (normal se for só a conversão para tflite)"
+          ls -la saida || true
+          MOD=$(find saida -maxdepth 2 -name "genesis.onnx" | head -1)
+          if [ -z "$MOD" ]; then echo "::error::O treino não gerou o arquivo genesis.onnx"; exit 1; fi
+          mkdir -p pub
+          cp "$MOD" pub/genesis.onnx
+          cp oww/openwakeword/resources/models/melspectrogram.onnx oww/openwakeword/resources/models/embedding_model.onnx pub/
+          ls -la pub
+
+      - name: Testar o modelo
+        continue-on-error: true
+        run: |
+          cat > testar.py <<'EOF'
+          import glob, numpy as np, scipy.io.wavfile as wf, os
+          from openwakeword.model import Model
+          m = Model(wakeword_models=["pub/genesis.onnx"], inference_framework="onnx")
+          def nota(p):
+              sr, a = wf.read(p)
+              if a.dtype != np.int16: a = (np.clip(a, -1, 1) * 32767).astype(np.int16)
+              a = np.concatenate([np.zeros(16000, np.int16), a, np.zeros(16000, np.int16)])
+              m.reset(); mx = 0.0
+              for i in range(0, len(a) - 1280, 1280):
+                  mx = max(mx, float(list(m.predict(a[i:i + 1280]).values())[0]))
+              return mx
+          linhas = []
+          for nome, pad in [("Gênesis (voz inglesa)", "saida/genesis/positive_test/[!p]*.wav"),
+                            ("Gênesis (vozes pt-BR)", "saida/genesis/positive_test/pt_*.wav"),
+                            ("outras palavras (inglês)", "saida/genesis/negative_test/[!p]*.wav"),
+                            ("outras palavras (pt-BR)", "saida/genesis/negative_test/pt_*.wav")]:
+              fs = sorted(glob.glob(pad))[:80]
+              if not fs: continue
+              n = [nota(f) for f in fs]
+              linhas.append(f"| {nome} | {len(fs)} | {np.mean(n):.2f} | {100*np.mean(np.array(n) >= 0.5):.0f}% |")
+          txt = "### Teste da palavra Gênesis\n\n| exemplos | qtd | nota média | disparou (≥ 0,5) |\n|---|---|---|---|\n" + "\n".join(linhas)
+          txt += "\n\nO ideal: Gênesis com nota alta e muitos disparos; outras palavras com nota baixa e poucos disparos.\n"
+          print(txt)
+          s = os.environ.get("GITHUB_STEP_SUMMARY")
+          if s: open(s, "a").write(txt)
+          EOF
+          python testar.py
+
+      - name: Publicar o modelo (Release "palavra-genesis")
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: palavra-genesis
+          name: Palavra Gênesis (openWakeWord)
+          body: Modelo da palavra de ativação Gênesis. As builds do APK baixam estes arquivos automaticamente.
+          make_latest: false
+          files: pub/*.onnx
