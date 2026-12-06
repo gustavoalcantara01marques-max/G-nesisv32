@@ -223,7 +223,15 @@ jobs:
               gradle :app:testReleaseUnitTest --no-daemon > /tmp/ut.log 2>&1 || { tail -60 /tmp/ut.log; echo "::error::Teste do motor falhou (veja acima)."; exit 1; }
               cp /tmp/build.gradle.bak app/build.gradle
             else
-              tail -60 /tmp/ut.log; echo "::error::Teste do motor falhou (veja acima)."; exit 1
+              echo "===== CAUSA DO ERRO (linhas importantes) ====="
+              grep -E "^e: |error:|FAILED|Exception|expected:|Unresolved|cannot find symbol|não encontrado" /tmp/ut.log | grep -v "^\s*at " | head -40
+              echo "===== FINAL DO REGISTRO ====="
+              tail -40 /tmp/ut.log
+              for f in app/src/main/java/com/genesis/motor/Animation.kt app/src/main/java/com/genesis/motor/Fbank.kt app/src/main/java/com/genesis/motor/RoomCalc.kt app/src/main/java/com/genesis/motor/SparePart.kt app/src/main/java/com/genesis/assistente/VoiceId.java app/src/test/java/com/genesis/motor/V32Test.kt; do
+                [ -f "$f" ] || echo "::error::Arquivo da v32 faltando no repositório: $f (envie de novo)"
+              done
+              [ -f app/src/main/java/com/genesis/assistente/ArActivity.java ] && echo "::error::ArActivity.java ainda está no repositório: apague (saiu na v32)"
+              echo "::error::Teste do motor falhou (veja CAUSA DO ERRO acima)."; exit 1
             fi
           fi
           tail -5 /tmp/ut.log
