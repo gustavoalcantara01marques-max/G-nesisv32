@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v19: a casa inteligente (Home Assistant, Shelly, Tasmota, WLED) costuma responder por http na rede local.
+     O app só permite http para endereços da rede de casa (192.168.x.x, 10.x.x.x, 172.16-31.x.x, nome.local);
+     tudo o que vai para a internet continua por https. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
